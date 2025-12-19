@@ -1,8 +1,16 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
-import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
+import { useFocusEffect, useRouter } from "expo-router";
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
+
+import { useDatabase } from "../contexts/DatabaseContext";
+import type { MarkerRow } from "../database/operations";
 
 const INITIAL_REGION = {
   latitude: 58.010455,
@@ -11,67 +19,119 @@ const INITIAL_REGION = {
   longitudeDelta: 0.093193,
 };
 
-const ASYNC_STORAGE_KEY = "saved_markers";
+type MapMarker = {
+  id: string; // строка, чтобы всё осталось совместимо с остальным кодом
+  coordinate: {
+    latitude: number;
+    longitude: number;
+  };
+};
 
 export default function App() {
-  const [markers, setMarkers] = useState<any[]>([]);
+  const [markers, setMarkers] = useState<MapMarker[]>([]);
   const router = useRouter();
 
-  useEffect(() => {
-    loadMarkers();
-  }, []);
+  const { getMarkers, addMarker, isLoading, error } = useDatabase();
 
+  // грузим маркеры из БД и переводим их в формат для карты
+  const loadMarkersFromDb = useCallback(async () => {
+    try {
+      const rows: MarkerRow[] = await getMarkers();
+      const mapped: MapMarker[] = rows.map((row) => ({
+        id: row.id.toString(),
+        coordinate: {
+          latitude: row.latitude,
+          longitude: row.longitude,
+        },
+      }));
+      setMarkers(mapped);
+    } catch (e) {
+      console.error("Ошибка загрузки маркеров:", e);
+      Alert.alert("Ошибка", "Не удалось загрузить маркеры из базы данных");
+    }
+  }, [getMarkers]);
+
+  // первый запуск
+  useEffect(() => {
+    loadMarkersFromDb();
+  }, [loadMarkersFromDb]);
+
+  // перезагрузка при возврате на экран
   useFocusEffect(
-    React.useCallback(() => {
-      loadMarkers();
-    }, [])
+    useCallback(() => {
+      loadMarkersFromDb();
+    }, [loadMarkersFromDb])
   );
 
-  const loadMarkers = async () => {
-    const savedMarkers = await AsyncStorage.getItem(ASYNC_STORAGE_KEY);
-    if (savedMarkers) {
-      setMarkers(JSON.parse(savedMarkers));
-    }
-  };
-
+  // долгий тап по карте: создаём маркер в БД и добавляем в стейт
   const handleLongPress = async (event: any) => {
     const coordinate = event.nativeEvent.coordinate;
 
-    const newMarkers = [
-      ...markers,
-      { id: (markers.length + 1).toString(),
+    try {
+      const newId = await addMarker(
+        coordinate.latitude,
+        coordinate.longitude
+      );
+
+      const newMarker: MapMarker = {
+        id: newId.toString(),
         coordinate,
-      }
-    ];
-    setMarkers(newMarkers);
-    await AsyncStorage.setItem(ASYNC_STORAGE_KEY, JSON.stringify(newMarkers));
+      };
+
+      setMarkers((prev) => [...prev, newMarker]);
+    } catch (e) {
+      console.error("Ошибка добавления маркера:", e);
+      Alert.alert("Ошибка", "Не удалось сохранить маркер в базу");
+    }
   };
 
-  const handleMarkerPress = (marker: any) => {
+  const handleMarkerPress = (marker: MapMarker) => {
     router.push({
-      pathname: '/marker/[id]',
-      params: {id: marker.id}
-    })
+      pathname: "/marker/[id]",
+      params: { id: marker.id },
+    });
   };
+
+  // состояния загрузки/ошибки из контекста базы
+  if (isLoading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" />
+      </View>
+    );
+  }
+
+  if (error) {
+    return (
+      <View style={styles.center}>
+        <Text>Ошибка базы данных: {error.message}</Text>
+      </View>
+    );
+  }
 
   return (
-    <View style={{flex: 1}}>
-      <MapView style={StyleSheet.absoluteFill}
+    <View style={{ flex: 1 }}>
+      <MapView
+        style={StyleSheet.absoluteFill}
         provider={PROVIDER_GOOGLE}
         initialRegion={INITIAL_REGION}
         onLongPress={handleLongPress}
-        >
-          {markers.map((marker) => (
-            <Marker
-              key={marker.id}
-              coordinate={marker.coordinate}
-              subtitleVisibility='visible'
-              title={`Маркер #${marker.id}`}
-              onPress={() => handleMarkerPress(marker)}
-              image={require(`@/assets/images/unnamed.jpeg`)}
-            />
-          ))}
+      >
+        {markers.map((marker) => (
+          <Marker
+            key={marker.id}
+            coordinate={marker.coordinate}
+            subtitleVisibility="visible"
+            title={`Маркер #${marker.id}`}
+            onPress={() => handleMarkerPress(marker)}
+            image={require("@/assets/images/birdpng.png")}
+          />
+        ))}
       </MapView>
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  center: { flex: 1, justifyContent: "center", alignItems: "center" },
+});
